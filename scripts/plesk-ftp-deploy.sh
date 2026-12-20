@@ -70,6 +70,19 @@ open --env-password -u $(q "$FTP_USERNAME") $(q "$FTP_SERVER")
 EOF
 }
 
+# Some connections to the server hang for good instead of failing, and lftp then waits
+# on them. So every session has a time limit in seconds, and runs again when it is over.
+# Everything sent this way can safely be sent twice.
+session() { timeout -k 10 "$1" lftp -f "$2"; }
+again() { # again <command…>: up to three tries
+  local try
+  for try in 1 2 3; do
+    "$@" && return 0
+    echo "Try $try of 3 did not finish: $*"
+  done
+  return 1
+}
+
 cd "$LOCAL_DIR"
 
 echo "Hashing local files..."
@@ -82,20 +95,20 @@ find -L . -type f ! -path "./$MANIFEST" -print0 \
 echo "Local files: $(wc -l < "$WORK/new")"
 
 echo "Checking FTP login (folders on the server now):"
-if ! { lftp_settings; echo "cls -1aF /"; echo "bye"; } | lftp -f /dev/stdin; then
+if ! { lftp_settings; echo "cls -1aF /"; echo "bye"; } | timeout -k 10 120 lftp -f /dev/stdin; then
   echo "::error::Could not log in to ${FTP_SERVER}. Check the FTP secrets and that the Plesk FTP user and firewall allow this runner." >&2
   exit 1
 fi
 
 echo "Fetching previous manifest from server..."
-if { lftp_settings; echo "get /$MANIFEST -o $WORK/old"; echo "bye"; } | lftp -f /dev/stdin; then
+if { lftp_settings; echo "get /$MANIFEST -o $WORK/old"; echo "bye"; } | timeout -k 10 120 lftp -f /dev/stdin; then
   echo "Previous manifest has $(wc -l < "$WORK/old") files."
 else
   echo "No previous manifest on the server: uploading every file once."
   : > "$WORK/old"
 fi
 # Missing on the first deploy with this version of the script.
-{ lftp_settings; echo "get /$STALE -o $WORK/stale-old"; echo "bye"; } | lftp -f /dev/stdin 2>/dev/null \
+{ lftp_settings; echo "get /$STALE -o $WORK/stale-old"; echo "bye"; } | timeout -k 10 120 lftp -f /dev/stdin 2>/dev/null \
   || : > "$WORK/stale-old"
 
 # Changed or new files (excluding restart.txt, which always goes last).
@@ -130,19 +143,19 @@ parents() { # every parent folder of the files on stdin, parents first
   echo "bye"
 } > "$WORK/mkdir.lftp"
 echo "Creating $(grep -c '^mkdir' "$WORK/mkdir.lftp") folders..."
-lftp -f "$WORK/mkdir.lftp"
+again session 120 "$WORK/mkdir.lftp"
 
-# Runs the lftp commands in file $1 over $PARALLEL connections at once. Each
+# Runs the lftp commands in file $2, for at most $1 seconds, over $PARALLEL connections at once. Each
 # connection is its own lftp session with its own retries.
 run_parallel() {
-  [ -s "$1" ] || return 0
-  local part pid failed=0 pids=()
+  [ -s "$2" ] || return 0
+  local limit="$1" part pid failed=0 pids=()
   rm -f "$WORK"/part.*
-  split -n "r/$PARALLEL" -d "$1" "$WORK/part."
+  split -n "r/$PARALLEL" -d "$2" "$WORK/part."
   for part in "$WORK"/part.*; do
     [ -s "$part" ] || continue
     { lftp_settings; cat "$part"; echo "bye"; } > "$part.lftp"
-    lftp -f "$part.lftp" &
+    session "$limit" "$part.lftp" &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
@@ -162,17 +175,17 @@ while read -r f; do
   echo "put $(q "$f") -o $(q "/$f")" >> "$WORK/replace.cmd"
 done < "$WORK/staged"
 echo "Uploading $(wc -l < "$WORK/put.cmd") files..."
-if ! run_parallel "$WORK/put.cmd"; then
+if ! again run_parallel 300 "$WORK/put.cmd"; then
   echo "::error::Some uploads failed after retries. The live site was not changed; re-run the deploy." >&2
   exit 1
 fi
 
 # 3) Switch to the new build.
 echo "Moving $n files into place..."
-if ! run_parallel "$WORK/move.cmd"; then
+if ! run_parallel 120 "$WORK/move.cmd"; then
   # A rename that went through just before its connection dropped fails when retried.
   echo "A move failed: uploading those files straight to their place instead."
-  if ! run_parallel "$WORK/replace.cmd"; then
+  if ! again run_parallel 300 "$WORK/replace.cmd"; then
     echo "::error::The new files are only partly in place. Re-run the deploy now." >&2
     exit 1
   fi
@@ -194,7 +207,7 @@ fi
   echo "bye"
 } > "$WORK/switch.lftp"
 echo "Restarting the app..."
-lftp -f "$WORK/switch.lftp"
+again session 120 "$WORK/switch.lftp"
 
 # 4) Clean up (best effort). A file that cannot be deleted does no harm.
 {
@@ -207,5 +220,5 @@ lftp -f "$WORK/switch.lftp"
   echo "bye"
 } > "$WORK/clean.lftp"
 echo "Deleting files that are no longer used..."
-lftp -f "$WORK/clean.lftp" || echo "Some old files could not be deleted."
+session 300 "$WORK/clean.lftp" || echo "Some old files could not be deleted."
 echo "Deploy complete."
