@@ -53,7 +53,7 @@ public class Database(DbContextOptions<Database> options) : DbContext(options)
     protected override void OnModelCreating(ModelBuilder model)
     {
         Post.Configure(model);
-        model.Entity<AdminAccount>().Property(a => a.Id).ValueGeneratedNever();
+        AdminAccount.Configure(model);
         model.Entity<Enquiry>(e =>
         {
             e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);

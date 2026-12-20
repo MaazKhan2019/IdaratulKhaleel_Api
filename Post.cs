@@ -69,12 +69,11 @@ public record PostInput(
     static string Clean(string? text) => text?.Trim() ?? "";
 }
 
+public record PostShown(bool Published);
+
 public static class Posts
 {
-    const long MaxPicture = 5 * 1024 * 1024;
-
-    /// <param name="uploads">Folder that is served as /uploads. The deploy never touches it.</param>
-    public static void MapPosts(this WebApplication app, string uploads)
+    public static void MapPosts(this WebApplication app, Uploads uploads)
     {
         // For the website
         app.MapGet("/api/posts", (Database db, string? kind, int page = 1, int size = 12) =>
@@ -83,8 +82,9 @@ public static class Posts
             await db.Posts.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id && p.Published) is { } post ? Results.Ok(post) : Results.NotFound());
 
         // For the admin panel, with drafts
-        var admin = app.MapGroup("/api/admin").RequireAuthorization();
-        admin.MapGet("/posts", (Database db, string? kind, int page = 1) => List(db.Posts, kind, page, 20));
+        var admin = app.MapGroup("/api/admin").RequireAuthorization("posts");
+        admin.MapGet("/posts", (Database db, string? kind, string? q, int page = 1) =>
+            List(q?.Trim() is { Length: > 0 } s ? db.Posts.Where(p => p.Title.Contains(s) || p.TitleUr.Contains(s) || p.Text.Contains(s) || p.TextUr.Contains(s)) : db.Posts, kind, page, 20));
         admin.MapGet("/posts/{id:int}", async (int id, Database db) =>
             await db.Posts.FindAsync(id) is { } post ? Results.Ok(post) : Results.NotFound());
 
@@ -117,33 +117,23 @@ public static class Posts
             return Results.NoContent();
         });
 
-        // The body is one JPEG. The admin panel turns every picture into a JPEG of a sensible size first.
+        admin.MapPatch("/posts/{id:int}", async (int id, PostShown input, Database db) =>
+        {
+            if (await db.Posts.FindAsync(id) is not { } post) return Results.NotFound();
+            post.Published = input.Published;
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
         admin.MapPost("/pictures", async (HttpRequest request, CancellationToken stop) =>
         {
-            if (request.ContentLength > MaxPicture) return Results.StatusCode(413);
-            var bytes = new MemoryStream();
-            var part = new byte[81920];
-            for (int n; (n = await request.Body.ReadAsync(part, stop)) > 0;)
-            {
-                bytes.Write(part, 0, n);
-                if (bytes.Length > MaxPicture) return Results.StatusCode(413);
-            }
-            var content = bytes.ToArray();
-            if (content is not [0xFF, 0xD8, 0xFF, ..]) return Results.Problem("Not a JPEG picture.", statusCode: 400);
-            // A new random name, so an upload can neither replace a file nor choose its folder or type.
-            var name = $"{Guid.NewGuid():N}.jpg";
-            await File.WriteAllBytesAsync(Path.Combine(uploads, name), content, stop);
-            return Results.Ok(new { src = $"/uploads/{name}" });
+            var (src, refusal) = await uploads.Save(request, stop);
+            return src == null ? refusal! : Results.Ok(new { src });
         });
 
         void DeleteFiles(IEnumerable<Picture> pictures)
         {
-            foreach (var p in pictures.Where(p => p.Src.StartsWith("/uploads/")))
-            {
-                // The post is already saved; a file that stays behind does no harm.
-                try { File.Delete(Path.Combine(uploads, Path.GetFileName(p.Src))); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { app.Logger.LogWarning(e, "Could not delete {Picture}", p.Src); }
-            }
+            foreach (var p in pictures) uploads.Delete(p.Src);
         }
     }
 
@@ -156,5 +146,39 @@ public static class Posts
         var items = await matching.OrderByDescending(p => p.Date).ThenByDescending(p => p.Id)
             .Skip((Math.Clamp(page, 1, 100_000) - 1) * size).Take(size).ToListAsync();
         return Results.Ok(new { items, total = await matching.CountAsync(), size });
+    }
+}
+
+/// <param name="folder">Served as /uploads. A deploy never touches it.</param>
+public class Uploads(string folder, ILogger log)
+{
+    const long Max = 5 * 1024 * 1024;
+    public string Folder => folder;
+
+    /// <summary>The body is one JPEG. The admin panel turns every picture into a JPEG of a sensible size first.</summary>
+    public async Task<(string? Src, IResult? Refusal)> Save(HttpRequest request, CancellationToken stop)
+    {
+        if (request.ContentLength > Max) return (null, Results.StatusCode(413));
+        var bytes = new MemoryStream();
+        var part = new byte[81920];
+        for (int n; (n = await request.Body.ReadAsync(part, stop)) > 0;)
+        {
+            bytes.Write(part, 0, n);
+            if (bytes.Length > Max) return (null, Results.StatusCode(413));
+        }
+        var content = bytes.ToArray();
+        if (content is not [0xFF, 0xD8, 0xFF, ..]) return (null, Results.Problem("Not a JPEG picture.", statusCode: 400));
+        // A new random name, so an upload can neither replace a file nor choose its folder or type.
+        var name = $"{Guid.NewGuid():N}.jpg";
+        await File.WriteAllBytesAsync(Path.Combine(folder, name), content, stop);
+        return ($"/uploads/{name}", null);
+    }
+
+    public void Delete(string? src)
+    {
+        if (src?.StartsWith("/uploads/") != true) return;
+        // The change is already saved; a file that stays behind does no harm.
+        try { File.Delete(Path.Combine(folder, Path.GetFileName(src))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning(e, "Could not delete {Picture}", src); }
     }
 }

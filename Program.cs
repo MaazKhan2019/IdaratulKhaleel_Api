@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Idara.Api;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
@@ -45,14 +44,7 @@ builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Ad
 builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = false);
 builder.Services.AddValidation();
 builder.Services.AddProblemDetails();
-builder.Services.AddAuthorization();
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o => o.TokenValidationParameters = new()
-{
-    ValidIssuer = "idara-api",
-    ValidAudience = "idara-admin",
-    IssuerSigningKey = signingKey,
-    ClockSkew = TimeSpan.FromMinutes(1),
-});
+builder.Services.AddAccounts(signingKey);
 // Only the website's server can call the API (see the key check below), so its X-Client-Ip can be trusted here.
 builder.Services.AddRateLimiter(o =>
 {
@@ -60,7 +52,7 @@ builder.Services.AddRateLimiter(o =>
     static RateLimitPartition<string> PerVisitor(HttpContext c, int limit, int minutes) => RateLimitPartition.GetFixedWindowLimiter(
         c.Request.Headers["X-Client-Ip"].ToString(), _ => new() { PermitLimit = limit, Window = TimeSpan.FromMinutes(minutes) });
     o.AddPolicy("enquiry", c => PerVisitor(c, 8, 10));
-    o.AddPolicy("login", c => PerVisitor(c, 5, 15));
+    o.AddPolicy("login", c => PerVisitor(c, 10, 15));
 });
 
 var app = builder.Build();
@@ -69,10 +61,10 @@ using (var scope = app.Services.CreateScope()) scope.ServiceProvider.GetRequired
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 // Pictures posted in the admin panel. Their names are random and never used twice.
-var uploads = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "wwwroot", "uploads")).FullName;
+var uploads = new Uploads(Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "wwwroot", "uploads")).FullName, app.Logger);
 app.UseStaticFiles(new StaticFileOptions
 {
-    FileProvider = new PhysicalFileProvider(uploads),
+    FileProvider = new PhysicalFileProvider(uploads.Folder),
     RequestPath = "/uploads",
     OnPrepareResponse = c =>
     {
@@ -105,21 +97,33 @@ app.MapPost("/api/enquiries", async (NewEnquiry input, Database db) =>
     return Results.Accepted();
 }).RequireRateLimiting("enquiry");
 
-app.MapAccount(signingKey, config["Setup:Key"]?.Trim());
+app.MapAccount(signingKey, config["Setup:Key"]?.Trim(), uploads);
+app.MapDashboard();
 
-var admin = app.MapGroup("/api/enquiries").RequireAuthorization();
+var admin = app.MapGroup("/api/enquiries").RequireAuthorization("messages");
 
-admin.MapGet("/", async (Database db, [FromQuery(Name = "type")] string? typeName, [FromQuery(Name = "status")] string? statusName, int page = 1) =>
+static IQueryable<Enquiry> Matching(Database db, string? typeName, string? statusName, string? search)
 {
     // Read by hand because query values are matched by exact case otherwise
     EnquiryType? type = Enum.TryParse<EnquiryType>(typeName, true, out var t) ? t : null;
     EnquiryStatus? status = Enum.TryParse<EnquiryStatus>(statusName, true, out var s) ? s : null;
-    const int size = 25;
-    var matching = db.Enquiries.AsNoTracking().Where(e => (type == null || e.Type == type) && (status == null || e.Status == status));
-    var items = await matching.OrderByDescending(e => e.Id).Skip((Math.Clamp(page, 1, 100_000) - 1) * size).Take(size).ToListAsync();
+    var found = db.Enquiries.AsNoTracking().Where(e => (type == null || e.Type == type) && (status == null || e.Status == status));
+    if (search?.Trim() is { Length: > 0 } q)
+        found = found.Where(e => e.Name.Contains(q) || e.Phone.Contains(q) || e.City!.Contains(q) || e.Details!.Contains(q) || e.Note!.Contains(q));
+    return found.OrderByDescending(e => e.Id);
+}
+
+admin.MapGet("/", async (Database db, string? type, string? status, string? q, int page = 1) =>
+{
+    const int size = 20;
+    var matching = Matching(db, type, status, q);
+    var items = await matching.Skip((Math.Clamp(page, 1, 100_000) - 1) * size).Take(size).ToListAsync();
     var waiting = await db.Enquiries.Where(e => e.Status == EnquiryStatus.New).GroupBy(e => e.Type).Select(g => new { type = g.Key, count = g.Count() }).ToListAsync();
     return new { items, total = await matching.CountAsync(), size, waiting };
 });
+
+// Everything that matches, for the Excel file
+admin.MapGet("/all", (Database db, string? type, string? status, string? q) => Matching(db, type, status, q).Take(20_000).ToListAsync());
 
 admin.MapPatch("/{id:int}", async (int id, EnquiryChange change, Database db) =>
 {
