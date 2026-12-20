@@ -54,10 +54,8 @@ namespace Idara.Api.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("varchar(1000)");
 
-                    b.Property<string>("Role")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("varchar(20)");
+                    b.Property<int>("RoleId")
+                        .HasColumnType("int");
 
                     b.Property<string>("Stamp")
                         .IsRequired()
@@ -80,6 +78,8 @@ namespace Idara.Api.Migrations
                         .HasColumnType("varchar(100)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("RoleId");
 
                     b.HasIndex("Username")
                         .IsUnique();
@@ -197,6 +197,81 @@ namespace Idara.Api.Migrations
                     b.HasIndex("Kind", "Published", "Date");
 
                     b.ToTable("Posts");
+                });
+
+            modelBuilder.Entity("Idara.Api.Role", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<int>("Permissions")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Rank")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Roles", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Name = "Super admin",
+                            Permissions = 127,
+                            Rank = 1
+                        },
+                        new
+                        {
+                            Id = 2,
+                            Name = "Admin",
+                            Permissions = 127,
+                            Rank = 2
+                        },
+                        new
+                        {
+                            Id = 3,
+                            Name = "Manager",
+                            Permissions = 55,
+                            Rank = 3
+                        },
+                        new
+                        {
+                            Id = 4,
+                            Name = "Editor",
+                            Permissions = 38,
+                            Rank = 4
+                        },
+                        new
+                        {
+                            Id = 5,
+                            Name = "Office",
+                            Permissions = 17,
+                            Rank = 4
+                        });
+                });
+
+            modelBuilder.Entity("Idara.Api.AdminAccount", b =>
+                {
+                    b.HasOne("Idara.Api.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Role");
                 });
 #pragma warning restore 612, 618
         }

@@ -10,9 +10,6 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Idara.Api;
 
-/// <summary>Super: everything. Manager: messages and posts. Editor: posts only. Office: messages only.</summary>
-public enum Role { Super, Manager, Editor, Office }
-
 /// <summary>Someone who can open the admin panel. The first one is made on the website's /admin/setup.</summary>
 public class AdminAccount
 {
@@ -22,7 +19,8 @@ public class AdminAccount
     [MaxLength(100)] public required string Name { get; set; }
     /// <summary>/uploads/….jpg</summary>
     [MaxLength(60)] public string? Photo { get; set; }
-    public Role Role { get; set; }
+    public int RoleId { get; set; }
+    public Role Role { get; set; } = null!;
     public bool Active { get; set; } = true;
     /// <summary>Part of every session. A new one signs the person out everywhere.</summary>
     [MaxLength(32)] public string Stamp { get; set; } = NewStamp();
@@ -40,11 +38,11 @@ public class AdminAccount
     public static void Configure(ModelBuilder model) => model.Entity<AdminAccount>(e =>
     {
         e.HasIndex(x => x.Username).IsUnique();
-        e.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
+        e.HasOne(x => x.Role).WithMany().HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Restrict);
         e.Property(x => x.LastSignIn).HasConversion(v => v, v => v == null ? null : DateTime.SpecifyKind(v.Value, DateTimeKind.Utc));
     });
 
-    public object View() => new { Id, Username, Name, Photo, Role, Active, LastSignIn, twoFactor = TwoFactorOn };
+    public object View() => new { Id, Username, Name, Photo, role = Role.View(), Active, LastSignIn, twoFactor = TwoFactorOn };
 }
 
 public record Login([property: Required, StringLength(100)] string Username, [property: Required, StringLength(200)] string Password);
@@ -63,7 +61,7 @@ public record PasswordAndCode([property: Required, StringLength(200)] string Pas
 public record UserInput(
     [property: Required, StringLength(100)] string Name,
     [property: Required, StringLength(100, MinimumLength = 3)] string Username,
-    [property: Required] Role? Role,
+    int RoleId,
     bool Active,
     [property: StringLength(200, MinimumLength = 10)] string? Password);
 
@@ -77,10 +75,11 @@ public static class Account
 
     public static void AddAccounts(this IServiceCollection services, SymmetricSecurityKey signingKey)
     {
-        services.AddAuthorizationBuilder()
-            .AddPolicy("messages", p => p.RequireClaim("role", nameof(Role.Super), nameof(Role.Manager), nameof(Role.Office)))
-            .AddPolicy("posts", p => p.RequireClaim("role", nameof(Role.Super), nameof(Role.Manager), nameof(Role.Editor)))
-            .AddPolicy("users", p => p.RequireClaim("role", nameof(Role.Super)));
+        // One rule for each permission, with its name
+        var rules = services.AddAuthorizationBuilder()
+            .AddPolicy("super", p => p.RequireClaim("role", Role.SuperId.ToString()))
+            .AddPolicy("posts", p => p.RequireClaim("can", nameof(Permission.News), nameof(Permission.Gallery)));
+        foreach (var name in Enum.GetNames<Permission>()) rules.AddPolicy(name, p => p.RequireClaim("can", name));
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
         {
             o.MapInboundClaims = false;
@@ -92,7 +91,7 @@ public static class Account
                 {
                     var account = await Find(c.HttpContext.RequestServices.GetRequiredService<Database>(), c.Principal!.Claims);
                     if (account == null) c.Fail("This session has ended.");
-                    else ((ClaimsIdentity)c.Principal!.Identity!).AddClaim(new("role", account.Role.ToString()));
+                    else ((ClaimsIdentity)c.Principal!.Identity!).AddClaims([new("role", account.RoleId.ToString()), .. account.Role.List().Select(p => new Claim("can", p.ToString()))]);
                 },
             };
         });
@@ -104,8 +103,12 @@ public static class Account
     static async Task<AdminAccount?> Find(Database db, IEnumerable<Claim> claims)
     {
         string? Value(string type) => claims.FirstOrDefault(c => c.Type == type)?.Value;
-        return int.TryParse(Value("sub"), out var id) && await db.Admins.FindAsync(id) is { Active: true } account && account.Stamp == Value("stamp") ? account : null;
+        return int.TryParse(Value("sub"), out var id) && await Get(db, id) is { Active: true } account && account.Stamp == Value("stamp") ? account : null;
     }
+
+    static Task<AdminAccount?> Get(Database db, int id) => db.Admins.Include(a => a.Role).FirstOrDefaultAsync(a => a.Id == id);
+    /// <summary>The signed-in person.</summary>
+    public static async Task<AdminAccount> Me(Database db, ClaimsPrincipal user) => (await Get(db, int.Parse(user.FindFirstValue("sub")!)))!;
 
     static bool IsPassword(AdminAccount? account, string password) =>
         Hasher.VerifyHashedPassword("", account?.PasswordHash ?? NoHash, password) != PasswordVerificationResult.Failed && account != null;
@@ -139,7 +142,7 @@ public static class Account
         const string taken = "This username is already used by someone else.";
 
         // ---- First visit and sign-in
-        static Task<bool> HasSuper(Database db) => db.Admins.AnyAsync(a => a.Role == Role.Super);
+        static Task<bool> HasSuper(Database db) => db.Admins.AnyAsync(a => a.RoleId == Role.SuperId);
         app.MapGet("/api/auth/setup", async (Database db) => new { needsSetup = !await HasSuper(db) });
 
         app.MapPost("/api/auth/setup", async (Setup input, Database db) =>
@@ -155,7 +158,7 @@ public static class Account
                 var account = new AdminAccount
                 {
                     Username = username, Name = string.IsNullOrWhiteSpace(input.Name) ? username : input.Name.Trim(),
-                    PasswordHash = Hasher.HashPassword("", input.Password), Role = Role.Super, LastSignIn = DateTime.UtcNow,
+                    PasswordHash = Hasher.HashPassword("", input.Password), RoleId = Role.SuperId, LastSignIn = DateTime.UtcNow,
                 };
                 db.Admins.Add(account);
                 return await Save(db, account) ? Results.Ok(Session(account)) : Problem(taken);
@@ -188,7 +191,6 @@ public static class Account
 
         // ---- The signed-in person
         var me = app.MapGroup("/api/me").RequireAuthorization();
-        static async Task<AdminAccount> Me(Database db, ClaimsPrincipal user) => (await db.Admins.FindAsync(int.Parse(user.FindFirstValue("sub")!)))!;
 
         me.MapGet("/", async (Database db, ClaimsPrincipal user) =>
         {
@@ -198,7 +200,7 @@ public static class Account
                 account = account.View(),
                 codesLeft = TwoFactor.CodesLeft(account),
                 // For the number in the menu
-                waiting = account.Role == Role.Editor ? 0 : await db.Enquiries.CountAsync(e => e.Status == EnquiryStatus.New),
+                waiting = !account.Role.Can(Permission.Messages) ? 0 : await db.Enquiries.CountAsync(e => e.Status == EnquiryStatus.New),
             };
         });
 
@@ -271,26 +273,40 @@ public static class Account
             return Results.NoContent();
         }).RequireRateLimiting("login");
 
-        // ---- Users. Nobody can close, demote or delete their own account, so one super admin always stays.
-        var users = app.MapGroup("/api/admin/users").RequireAuthorization("users");
-        static bool IsSelf(int id, ClaimsPrincipal user) => user.FindFirstValue("sub") == id.ToString();
+        // ---- Users. People change only those whose role is below their own (Role.IsAbove). Nobody can
+        // close, demote or delete their own account here, so one super admin always stays.
+        var users = app.MapGroup("/api/admin/users").RequireAuthorization(nameof(Permission.Users));
+        static IResult NotAllowed() => Problem("Your role is not high enough to change this user or give this role.", 403);
 
-        users.MapGet("/", async (Database db) => (await db.Admins.AsNoTracking().OrderBy(a => a.Id).ToListAsync()).Select(a => a.View()));
-        users.MapGet("/{id:int}", async (int id, Database db) => await db.Admins.FindAsync(id) is { } account ? Results.Ok(account.View()) : Results.NotFound());
+        users.MapGet("/", async (Database db) => (await db.Admins.AsNoTracking().Include(a => a.Role).OrderBy(a => a.Role.Rank).ThenBy(a => a.Id).ToListAsync()).Select(a => a.View()));
+        users.MapGet("/{id:int}", async (int id, Database db) => await Get(db, id) is { } account ? Results.Ok(account.View()) : Results.NotFound());
 
-        users.MapPost("/", async (UserInput input, Database db) =>
+        users.MapPost("/", async (UserInput input, Database db, ClaimsPrincipal user) =>
         {
             if (input.Password == null) return Problem("A password of 10 or more characters is needed.");
-            var account = new AdminAccount { Username = input.Username.Trim(), Name = input.Name.Trim(), PasswordHash = Hasher.HashPassword("", input.Password), Role = input.Role!.Value, Active = input.Active };
+            if (await db.Roles.FindAsync(input.RoleId) is not { } role) return Problem("Choose a role.");
+            if (!(await Me(db, user)).Role.IsAbove(role)) return NotAllowed();
+            var account = new AdminAccount { Username = input.Username.Trim(), Name = input.Name.Trim(), PasswordHash = Hasher.HashPassword("", input.Password), Role = role, Active = input.Active };
             db.Admins.Add(account);
             return await Save(db, account) ? Results.Ok(new { account.Id }) : Problem(taken);
         });
 
+        // Finds the user and checks that this person may change them
+        static async Task<(AdminAccount? Account, AdminAccount Me, IResult? Refusal)> Other(int id, Database db, ClaimsPrincipal user)
+        {
+            var me = await Me(db, user);
+            if (await Get(db, id) is not { } account) return (null, me, Results.NotFound());
+            if (account.Id == me.Id) return (null, me, Problem("Change your own account on the profile page."));
+            return me.Role.IsAbove(account.Role) ? (account, me, null) : (null, me, NotAllowed());
+        }
+
         users.MapPut("/{id:int}", async (int id, UserInput input, Database db, ClaimsPrincipal user) =>
         {
-            if (await db.Admins.FindAsync(id) is not { } account) return Results.NotFound();
-            if (IsSelf(id, user)) return Problem("Change your own account on the profile page.");
-            (account.Name, account.Username, account.Role, account.Active) = (input.Name.Trim(), input.Username.Trim(), input.Role!.Value, input.Active);
+            var (account, me, refusal) = await Other(id, db, user);
+            if (account == null) return refusal!;
+            if (await db.Roles.FindAsync(input.RoleId) is not { } role) return Problem("Choose a role.");
+            if (!me.Role.IsAbove(role)) return NotAllowed();
+            (account.Name, account.Username, account.Role, account.Active) = (input.Name.Trim(), input.Username.Trim(), role, input.Active);
             if (input.Password != null) (account.PasswordHash, account.Stamp) = (Hasher.HashPassword("", input.Password), AdminAccount.NewStamp());
             return await Save(db, account) ? Results.Ok(new { account.Id }) : Problem(taken);
         });
@@ -298,8 +314,8 @@ public static class Account
         // For someone who lost both their phone and their recovery codes
         users.MapDelete("/{id:int}/two-factor", async (int id, Database db, ClaimsPrincipal user) =>
         {
-            if (await db.Admins.FindAsync(id) is not { } account) return Results.NotFound();
-            if (IsSelf(id, user)) return Problem("Change your own account on the profile page.");
+            var (account, _, refusal) = await Other(id, db, user);
+            if (account == null) return refusal!;
             TwoFactor.TurnOff(account);
             account.Stamp = AdminAccount.NewStamp();
             await db.SaveChangesAsync();
@@ -308,12 +324,12 @@ public static class Account
 
         users.MapDelete("/{id:int}", async (int id, Database db, ClaimsPrincipal user) =>
         {
-            if (await db.Admins.FindAsync(id) is not { } account) return Results.NotFound();
-            if (IsSelf(id, user)) return Problem("You cannot delete your own account.");
+            var (account, _, refusal) = await Other(id, db, user);
+            if (account == null) return refusal!;
             db.Admins.Remove(account);
             await db.SaveChangesAsync();
             uploads.Delete(account.Photo);
             return Results.NoContent();
-        });
+        }).RequireAuthorization(nameof(Permission.DeleteUsers));
     }
 }

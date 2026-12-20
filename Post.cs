@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
@@ -83,24 +84,28 @@ public static class Posts
 
         // For the admin panel, with drafts
         var admin = app.MapGroup("/api/admin").RequireAuthorization("posts");
-        admin.MapGet("/posts", (Database db, string? kind, string? q, int page = 1) =>
-            List(q?.Trim() is { Length: > 0 } s ? db.Posts.Where(p => p.Title.Contains(s) || p.TitleUr.Contains(s) || p.Text.Contains(s) || p.TextUr.Contains(s)) : db.Posts, kind, page, 20));
-        admin.MapGet("/posts/{id:int}", async (int id, Database db) =>
-            await db.Posts.FindAsync(id) is { } post ? Results.Ok(post) : Results.NotFound());
+        static bool May(ClaimsPrincipal user, PostKind kind) => user.Can(kind == PostKind.News ? Permission.News : Permission.Gallery);
+        var forbidden = Results.StatusCode(403);
+        admin.MapGet("/posts", async (Database db, ClaimsPrincipal user, string? kind, string? q, int page = 1) =>
+            Enum.TryParse<PostKind>(kind, true, out var asked) && !May(user, asked) ? forbidden : await List(q?.Trim() is { Length: > 0 } s ? db.Posts.Where(p => p.Title.Contains(s) || p.TitleUr.Contains(s) || p.Text.Contains(s) || p.TextUr.Contains(s)) : db.Posts, kind, page, 20));
+        admin.MapGet("/posts/{id:int}", async (int id, Database db, ClaimsPrincipal user) =>
+            await db.Posts.FindAsync(id) is not { } post ? Results.NotFound() : May(user, post.Kind) ? Results.Ok(post) : forbidden);
 
-        admin.MapPost("/posts", async (PostInput input, Database db) =>
+        admin.MapPost("/posts", async (PostInput input, Database db, ClaimsPrincipal user) =>
         {
             if (input.Problem() is { } problem) return Results.Problem(problem, statusCode: 400);
+            if (!May(user, input.Kind!.Value)) return forbidden;
             var post = input.Fill(new() { Title = "", TitleUr = "", Text = "", TextUr = "" });
             db.Posts.Add(post);
             await db.SaveChangesAsync();
             return Results.Ok(new { post.Id });
         });
 
-        admin.MapPut("/posts/{id:int}", async (int id, PostInput input, Database db) =>
+        admin.MapPut("/posts/{id:int}", async (int id, PostInput input, Database db, ClaimsPrincipal user) =>
         {
             if (input.Problem() is { } problem) return Results.Problem(problem, statusCode: 400);
             if (await db.Posts.FindAsync(id) is not { } post) return Results.NotFound();
+            if (!May(user, post.Kind) || !May(user, input.Kind!.Value)) return forbidden;
             var before = post.Pictures.ToList();
             input.Fill(post);
             await db.SaveChangesAsync();
@@ -108,18 +113,20 @@ public static class Posts
             return Results.Ok(new { post.Id });
         });
 
-        admin.MapDelete("/posts/{id:int}", async (int id, Database db) =>
+        admin.MapDelete("/posts/{id:int}", async (int id, Database db, ClaimsPrincipal user) =>
         {
             if (await db.Posts.FindAsync(id) is not { } post) return Results.NotFound();
+            if (!May(user, post.Kind)) return forbidden;
             db.Posts.Remove(post);
             await db.SaveChangesAsync();
             DeleteFiles(post.Pictures);
             return Results.NoContent();
-        });
+        }).RequireAuthorization(nameof(Permission.DeletePosts));
 
-        admin.MapPatch("/posts/{id:int}", async (int id, PostShown input, Database db) =>
+        admin.MapPatch("/posts/{id:int}", async (int id, PostShown input, Database db, ClaimsPrincipal user) =>
         {
             if (await db.Posts.FindAsync(id) is not { } post) return Results.NotFound();
+            if (!May(user, post.Kind)) return forbidden;
             post.Published = input.Published;
             await db.SaveChangesAsync();
             return Results.NoContent();

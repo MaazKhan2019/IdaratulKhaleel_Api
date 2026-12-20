@@ -98,9 +98,10 @@ app.MapPost("/api/enquiries", async (NewEnquiry input, Database db) =>
 }).RequireRateLimiting("enquiry");
 
 app.MapAccount(signingKey, config["Setup:Key"]?.Trim(), uploads);
+app.MapRoles();
 app.MapDashboard();
 
-var admin = app.MapGroup("/api/enquiries").RequireAuthorization("messages");
+var admin = app.MapGroup("/api/enquiries").RequireAuthorization(nameof(Permission.Messages));
 
 static IQueryable<Enquiry> Matching(Database db, string? typeName, string? statusName, string? search)
 {
@@ -135,7 +136,8 @@ admin.MapPatch("/{id:int}", async (int id, EnquiryChange change, Database db) =>
 });
 
 admin.MapDelete("/{id:int}", async (int id, Database db) =>
-    await db.Enquiries.Where(e => e.Id == id).ExecuteDeleteAsync() == 0 ? Results.NotFound() : Results.NoContent());
+    await db.Enquiries.Where(e => e.Id == id).ExecuteDeleteAsync() == 0 ? Results.NotFound() : Results.NoContent())
+    .RequireAuthorization(nameof(Permission.DeleteMessages));
 
 app.MapPosts(uploads);
 

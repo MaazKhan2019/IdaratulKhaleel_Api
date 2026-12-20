@@ -41,14 +41,14 @@ Serve it over HTTPS only. `GET /health` answers `ok`.
 
 ## Admin accounts
 
-While there is no super admin, `/admin` on the website opens "Create admin account", which asks for the `Setup__Key`. Then setup closes. Every other account is made in Admin > Users. Roles: super admin (everything), manager (messages, news and gallery), editor (news and gallery), office (messages).
+While there is no super admin, `/admin` on the website opens "Create admin account", which asks for the `Setup__Key`. Then setup closes. Every other account is made in Admin > Users. A role has a name, a rank and the pages it may open (`Role.cs`); only a super admin makes and changes roles. People with the Users permission can add and change users whose role is below their own.
 
 Two-step sign-in is turned on by each person on their profile page. A super admin can turn it off for someone who lost their phone, and can give a new password. If the only super admin cannot sign in: in phpMyAdmin delete that row in the table `Admins`, set `Setup__Key`, restart the API and open `/admin` again.
 
 ## Routes
 
-Website: `POST /api/enquiries`. Sign-in: `GET|POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/login/code`. The signed-in person: `GET|PUT /api/me`, `/api/me/photo`, `/api/me/password`, `/api/me/two-factor`. Admin: `GET /api/admin/dashboard`, `/api/admin/users`, `GET /api/enquiries?type=&status=&q=&page=`, `GET /api/enquiries/all`, `PATCH|DELETE /api/enquiries/{id}`.
+Website: `POST /api/enquiries`. Sign-in: `GET|POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/login/code`. The signed-in person: `GET|PUT /api/me`, `/api/me/photo`, `/api/me/password`, `/api/me/two-factor`. Admin: `GET /api/admin/dashboard`, `/api/admin/users`, `/api/admin/roles`, `GET /api/enquiries?type=&status=&q=&page=`, `GET /api/enquiries/all`, `PATCH|DELETE /api/enquiries/{id}`.
 
 Posts (news, photos, posters): `GET /api/posts?kind=&page=&size=` and `GET /api/posts/{id}` (website, published only); for the admin `GET|POST /api/admin/posts`, `GET|PUT|PATCH|DELETE /api/admin/posts/{id}` and `POST /api/admin/pictures` (one JPEG, up to 5 MB). Pictures are kept in `wwwroot/uploads`, which a deploy never touches: back it up together with the database.
 
-After changing `Enquiry.cs`, `Post.cs` or `Account.cs`: `dotnet ef migrations add <Name> -o Migrations`.
+After changing `Enquiry.cs`, `Post.cs`, `Account.cs` or `Role.cs`: `dotnet ef migrations add <Name> -o Migrations`.

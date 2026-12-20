@@ -49,11 +49,13 @@ public class Database(DbContextOptions<Database> options) : DbContext(options)
     public DbSet<Enquiry> Enquiries => Set<Enquiry>();
     public DbSet<Post> Posts => Set<Post>();
     public DbSet<AdminAccount> Admins => Set<AdminAccount>();
+    public DbSet<Role> Roles => Set<Role>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
         Post.Configure(model);
         AdminAccount.Configure(model);
+        Role.Configure(model);
         model.Entity<Enquiry>(e =>
         {
             e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
