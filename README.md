@@ -1,6 +1,6 @@
 # Idara-tul-Khalil API
 
-.NET 10 API behind the website. It saves the forms people send (volunteer, admission, help, message, donation request) in MySQL or MariaDB and serves the admin panel at `/admin` on the website. It does not take payments.
+.NET 10 API behind the website. It saves the forms people send (volunteer, admission, help, message, donation request) and the news and gallery posts in MySQL or MariaDB, and serves the admin panel at `/admin` on the website. It does not take payments.
 
 ## Run on this computer
 
@@ -45,4 +45,6 @@ Serve it over HTTPS only. `GET /health` answers `ok`.
 
 `POST /api/enquiries` (website), `POST /api/auth/login`, and for the admin: `GET /api/enquiries?type=&status=&page=`, `PATCH /api/enquiries/{id}`, `DELETE /api/enquiries/{id}`.
 
-After changing `Enquiry.cs`: `dotnet ef migrations add <Name> -o Migrations`.
+Posts (news, photos, posters): `GET /api/posts?kind=&page=&size=` and `GET /api/posts/{id}` (website, published only); for the admin `GET|POST /api/admin/posts`, `GET|PUT|DELETE /api/admin/posts/{id}` and `POST /api/admin/pictures` (one JPEG, up to 5 MB). Pictures are kept in `wwwroot/uploads`, which a deploy never touches: back it up together with the database.
+
+After changing `Enquiry.cs` or `Post.cs`: `dotnet ef migrations add <Name> -o Migrations`.

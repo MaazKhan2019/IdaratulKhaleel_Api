@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -81,6 +82,18 @@ using (var scope = app.Services.CreateScope()) scope.ServiceProvider.GetRequired
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+// Pictures posted in the admin panel. Their names are random and never used twice.
+var uploads = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "wwwroot", "uploads")).FullName;
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(uploads),
+    RequestPath = "/uploads",
+    OnPrepareResponse = c =>
+    {
+        c.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+        c.Context.Response.Headers.XContentTypeOptions = "nosniff";
+    },
+});
 app.Use(async (context, next) =>
 {
     var given = Encoding.UTF8.GetBytes(context.Request.Headers["X-Site-Key"].ToString());
@@ -150,6 +163,8 @@ admin.MapPatch("/{id:int}", async (int id, EnquiryChange change, Database db) =>
 
 admin.MapDelete("/{id:int}", async (int id, Database db) =>
     await db.Enquiries.Where(e => e.Id == id).ExecuteDeleteAsync() == 0 ? Results.NotFound() : Results.NoContent());
+
+app.MapPosts(uploads);
 
 app.Run();
 return 0;

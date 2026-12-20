@@ -48,12 +48,17 @@ public record Login([property: Required, StringLength(100)] string Username, [pr
 public class Database(DbContextOptions<Database> options) : DbContext(options)
 {
     public DbSet<Enquiry> Enquiries => Set<Enquiry>();
+    public DbSet<Post> Posts => Set<Post>();
 
-    protected override void OnModelCreating(ModelBuilder model) => model.Entity<Enquiry>(e =>
+    protected override void OnModelCreating(ModelBuilder model)
     {
-        e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
-        e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
-        e.Property(x => x.CreatedAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
-        e.HasIndex(x => new { x.Status, x.Type });
-    });
+        Post.Configure(model);
+        model.Entity<Enquiry>(e =>
+        {
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.CreatedAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            e.HasIndex(x => new { x.Status, x.Type });
+        });
+    }
 }

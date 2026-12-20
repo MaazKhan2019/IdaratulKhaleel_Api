@@ -50,7 +50,9 @@ jobs:
           curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5080/health
           curl -sf http://127.0.0.1:5080/api/enquiries -H 'X-Site-Key: test-site-key' -H 'Content-Type: application/json' \
             -d '{"type":"message","name":"ٹیسٹ","phone":"0300 5550100","details":"test"}'
+          curl -sf 'http://127.0.0.1:5080/api/posts?kind=news' -H 'X-Site-Key: test-site-key' | grep -q '"total":5'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/enquiries)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/admin/posts?kind=news -H 'X-Site-Key: test-site-key')" = 401
           kill $pid
 
       - name: Upload to Plesk (only changed files, then restart)
