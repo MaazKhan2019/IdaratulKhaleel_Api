@@ -43,8 +43,7 @@ jobs:
           ConnectionStrings__Default: Server=127.0.0.1;Port=3306;Database=idara_test;User=root;Password=test;
           SiteKey: test-site-key
           Jwt__Key: test-only-signing-key-0123456789-0123456789
-          Admin__Username: admin
-          Admin__PasswordHash: unused
+          Setup__Key: test-setup-key
         run: |
           (cd / && exec "$GITHUB_WORKSPACE/publish/Idara.Api") & pid=$!
           curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5080/health
@@ -53,6 +52,11 @@ jobs:
           curl -sf 'http://127.0.0.1:5080/api/posts?kind=news' -H 'X-Site-Key: test-site-key' | grep -q '"total":5'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/enquiries)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/admin/posts?kind=news -H 'X-Site-Key: test-site-key')" = 401
+          auth() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5080/api/auth/$1" -H 'X-Site-Key: test-site-key' -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"test-password-1\",\"setupKey\":\"$2\"}"; }
+          test "$(auth setup wrong)" = 403
+          test "$(auth setup test-setup-key)" = 200
+          test "$(auth setup test-setup-key)" = 404
+          test "$(auth login)" = 200
           kill $pid
 
       - name: Upload to Plesk (only changed files, then restart)

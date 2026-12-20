@@ -4,25 +4,14 @@ using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Idara.Api;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
-using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
-// dotnet run -- hash-password   reads a password and prints the value for Admin:PasswordHash
-if (args is ["hash-password"])
-{
-    if (ReadPasswordHash() is not { } hash) return 1;
-    Console.WriteLine(hash);
-    return 0;
-}
-
-// dotnet run -- server-settings   asks for an admin password and prints every setting the server needs, with new random keys
+// dotnet run -- server-settings   prints every setting the server needs, with new random keys
 if (args is ["server-settings"])
 {
-    if (ReadPasswordHash() is not { } hash) return 1;
     static string Key() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
     var siteKeyValue = Key();
     Console.WriteLine($"""
@@ -32,8 +21,7 @@ if (args is ["server-settings"])
         ConnectionStrings__Default = Server=localhost;Port=3306;Database=DATABASE_NAME;User=DATABASE_USER;Password=DATABASE_PASSWORD;
         SiteKey = {siteKeyValue}
         Jwt__Key = {Key()}
-        Admin__Username = admin
-        Admin__PasswordHash = {hash}
+        Setup__Key = {Key()}
 
         Website (idaratulkhalil.org):
         API_URL = https://api.idaratulkhalil.org
@@ -51,8 +39,6 @@ string Required(string key) => config[key] is { Length: > 0 } value ? value : th
 var siteKey = Encoding.UTF8.GetBytes(Required("SiteKey"));
 var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Required("Jwt:Key")));
 if (signingKey.KeySize < 256) throw new InvalidOperationException("Jwt:Key must be at least 32 characters.");
-var adminName = Required("Admin:Username");
-var adminHash = Required("Admin:PasswordHash");
 
 builder.Services.AddDbContext<Database>(o => o.UseMySql(Required("ConnectionStrings:Default"), new MariaDbServerVersion(new Version(10, 4, 32)), sql => sql.EnableRetryOnFailure()));
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase, allowIntegerValues: false)));
@@ -119,24 +105,7 @@ app.MapPost("/api/enquiries", async (NewEnquiry input, Database db) =>
     return Results.Accepted();
 }).RequireRateLimiting("enquiry");
 
-app.MapPost("/api/auth/login", (Login input) =>
-{
-    var hasher = new PasswordHasher<string>();
-    // Both are always checked, so the time taken does not show which one was wrong.
-    var password = hasher.VerifyHashedPassword("", adminHash, input.Password) != PasswordVerificationResult.Failed;
-    var name = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(input.Username), Encoding.UTF8.GetBytes(adminName));
-    if (!(name & password)) return Results.Unauthorized();
-    var expires = DateTime.UtcNow.AddHours(8);
-    var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
-    {
-        Issuer = "idara-api",
-        Audience = "idara-admin",
-        Expires = expires,
-        Claims = new Dictionary<string, object> { ["sub"] = adminName },
-        SigningCredentials = new(signingKey, SecurityAlgorithms.HmacSha256),
-    });
-    return Results.Ok(new { token, expires });
-}).RequireRateLimiting("login");
+app.MapAccount(signingKey, config["Setup:Key"]?.Trim());
 
 var admin = app.MapGroup("/api/enquiries").RequireAuthorization();
 
@@ -168,12 +137,3 @@ app.MapPosts(uploads);
 
 app.Run();
 return 0;
-
-static string? ReadPasswordHash()
-{
-    Console.Error.Write("New admin password (at least 12 characters): ");
-    var typed = Console.ReadLine() ?? "";
-    if (typed.Length >= 12) return new PasswordHasher<string>().HashPassword("", typed);
-    Console.Error.WriteLine("Too short.");
-    return null;
-}

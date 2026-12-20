@@ -43,16 +43,17 @@ public record NewEnquiry(
 }
 
 public record EnquiryChange(EnquiryStatus Status, [property: StringLength(1000)] string? Note);
-public record Login([property: Required, StringLength(100)] string Username, [property: Required, StringLength(200)] string Password);
 
 public class Database(DbContextOptions<Database> options) : DbContext(options)
 {
     public DbSet<Enquiry> Enquiries => Set<Enquiry>();
     public DbSet<Post> Posts => Set<Post>();
+    public DbSet<AdminAccount> Admins => Set<AdminAccount>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
         Post.Configure(model);
+        model.Entity<AdminAccount>().Property(a => a.Id).ValueGeneratedNever();
         model.Entity<Enquiry>(e =>
         {
             e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
