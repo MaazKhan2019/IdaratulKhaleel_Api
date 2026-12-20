@@ -13,14 +13,37 @@ using Microsoft.IdentityModel.Tokens;
 // dotnet run -- hash-password   reads a password and prints the value for Admin:PasswordHash
 if (args is ["hash-password"])
 {
-    Console.Error.Write("Password (at least 12 characters): ");
-    var typed = Console.ReadLine() ?? "";
-    if (typed.Length < 12) { Console.Error.WriteLine("Too short."); return 1; }
-    Console.WriteLine(new PasswordHasher<string>().HashPassword("", typed));
+    if (ReadPasswordHash() is not { } hash) return 1;
+    Console.WriteLine(hash);
     return 0;
 }
 
-var builder = WebApplication.CreateBuilder(args);
+// dotnet run -- server-settings   asks for an admin password and prints every setting the server needs, with new random keys
+if (args is ["server-settings"])
+{
+    if (ReadPasswordHash() is not { } hash) return 1;
+    static string Key() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    var siteKeyValue = Key();
+    Console.WriteLine($"""
+
+        API (api.idaratulkhalil.org):
+        ASPNETCORE_ENVIRONMENT = Production
+        ConnectionStrings__Default = Server=localhost;Port=3306;Database=DATABASE_NAME;User=DATABASE_USER;Password=DATABASE_PASSWORD;
+        SiteKey = {siteKeyValue}
+        Jwt__Key = {Key()}
+        Admin__Username = admin
+        Admin__PasswordHash = {hash}
+
+        Website (idaratulkhalil.org):
+        API_URL = https://api.idaratulkhalil.org
+        API_SITE_KEY = {siteKeyValue}
+        """);
+    return 0;
+}
+
+// Plesk starts the API from another folder, so settings are read from the app's own one.
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+builder.WebHost.ConfigureKestrel(o => o.AddServerHeader = false);
 var config = builder.Configuration;
 
 string Required(string key) => config[key] is { Length: > 0 } value ? value : throw new InvalidOperationException($"Setting '{key}' is missing. See README.md.");
@@ -30,7 +53,7 @@ if (signingKey.KeySize < 256) throw new InvalidOperationException("Jwt:Key must 
 var adminName = Required("Admin:Username");
 var adminHash = Required("Admin:PasswordHash");
 
-builder.Services.AddDbContext<Database>(o => o.UseSqlServer(Required("ConnectionStrings:Default"), sql => sql.EnableRetryOnFailure()));
+builder.Services.AddDbContext<Database>(o => o.UseMySql(Required("ConnectionStrings:Default"), new MariaDbServerVersion(new Version(10, 4, 32)), sql => sql.EnableRetryOnFailure()));
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase, allowIntegerValues: false)));
 builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = false);
 builder.Services.AddValidation();
@@ -130,3 +153,12 @@ admin.MapDelete("/{id:int}", async (int id, Database db) =>
 
 app.Run();
 return 0;
+
+static string? ReadPasswordHash()
+{
+    Console.Error.Write("New admin password (at least 12 characters): ");
+    var typed = Console.ReadLine() ?? "";
+    if (typed.Length >= 12) return new PasswordHasher<string>().HashPassword("", typed);
+    Console.Error.WriteLine("Too short.");
+    return null;
+}
