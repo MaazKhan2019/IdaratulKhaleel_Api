@@ -60,7 +60,9 @@ jobs:
           FTP_SERVER: panel.zanovahost.com
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
-          mkdir -p publish/tmp && date -u +%FT%TZ > publish/tmp/restart.txt
+          # Plesk's document root: empty, so nginx never hands out the app's own files.
+          mkdir -p publish/tmp publish/wwwroot && touch publish/wwwroot/.keep
+          date -u +%FT%TZ > publish/tmp/restart.txt
           sudo apt-get install -y -qq lftp || (sudo apt-get update -qq && sudo apt-get install -y -qq lftp)
           bash scripts/plesk-ftp-deploy.sh publish
 
